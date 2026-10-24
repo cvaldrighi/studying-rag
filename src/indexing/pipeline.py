@@ -63,6 +63,14 @@ def index_document(
     if verbose:
         print(f"     {doc.total_pages} páginas, {len(doc.full_text):,} caracteres")
 
+    # Fail loudly instead of silently indexing an empty document
+    if not doc.full_text.strip():
+        raise ValueError(
+            f"Nenhum texto extraído de '{pdf_path.name}'. "
+            "O PDF provavelmente contém só imagens das páginas (escaneado), "
+            "sem camada de texto. Seria preciso OCR para indexá-lo."
+        )
+
     # Step 2: Chunk
     if verbose:
         print("  ⏳ Dividindo em chunks...")
