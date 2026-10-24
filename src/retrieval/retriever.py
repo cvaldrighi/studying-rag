@@ -73,6 +73,13 @@ class Retriever:
     RRF_DEFAULT_RANK = 20
     SCORE_DROP_FACTOR = 5.0  # Gap that triggers a cut (higher = more permissive)
     CROSS_ENCODER_FLOOR = 0.001  # Near-zero: BGE reranker outputs small positive scores
+    # Never send fewer chunks than this to the LLM (when available). Cross-encoder
+    # scores are not calibrated across question types: a near-zero score can still
+    # be the best match (e.g. telegraphic text like résumés). Dropping everything
+    # below the floor made the system answer "not found" for information that was
+    # in the document. With a minimum, the LLM decides — the prompt tells it to say
+    # when the context doesn't contain the answer.
+    MIN_RESULTS = 3
 
     def __init__(
         self,
@@ -175,7 +182,7 @@ class Retriever:
                 f"top {len(reranked)} scores: {scores}"
             )
 
-        relevant = self._filter_by_score_gap(reranked, min_keep=self._top_k)
+        relevant = self._filter_by_score_gap(reranked, min_keep=self.MIN_RESULTS)
 
         if debug:
             print(
@@ -291,7 +298,7 @@ class Retriever:
                     f"top {len(reranked)} scores: {scores}"
                 )
 
-            relevant = self._filter_by_score_gap(reranked, min_keep=self._top_k)
+            relevant = self._filter_by_score_gap(reranked, min_keep=self.MIN_RESULTS)
 
             if debug:
                 docs_final = set(r.chunk.document_name for r in relevant)
@@ -325,26 +332,32 @@ class Retriever:
 
         Args:
             results: Cross-encoder ranked results (best first).
-            min_keep: Never cut below this count (unless below floor).
-                      Prevents aggressive trimming when all candidates
-                      are relevant but scores differ.
+            min_keep: Never cut below this count. Must be smaller than the
+                      number of results, otherwise the gap check never runs
+                      (previously called with min_keep=top_k, which disabled it).
         """
-        results = [r for r in results if r.score > cls.CROSS_ENCODER_FLOOR]
+        above_floor = [r for r in results if r.score > cls.CROSS_ENCODER_FLOOR]
+        if len(above_floor) < min_keep:
+            # Floor would leave too little context: keep the best min_keep anyway
+            return results[:min_keep]
+        results = above_floor
         if len(results) <= min_keep:
             return results
-        for i in range(min_keep, len(results)):
+        # Find the first sharp drop anywhere in the list. If it happens before
+        # min_keep, cut at min_keep (keeps the minimum, drops the noise after it).
+        for i in range(1, len(results)):
             prev_score = results[i - 1].score
             curr_score = results[i].score
             if prev_score > 0 and curr_score > 0:
                 gap = prev_score / curr_score
             elif prev_score > 0 and curr_score <= 0:
-                return results[:i]
+                return results[: max(i, min_keep)]
             elif prev_score <= 0 and curr_score <= 0:
                 gap = abs(curr_score) / max(abs(prev_score), 1e-6)
             else:
                 continue
             if gap > cls.SCORE_DROP_FACTOR:
-                return results[:i]
+                return results[: max(i, min_keep)]
         return results
 
     # ------------------------------------------------------------------

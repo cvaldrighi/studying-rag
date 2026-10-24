@@ -25,12 +25,11 @@ class Reranker:
     For example, it can distinguish between "battery" (legal term) and
     "battery" (electrical component) based on surrounding context.
 
-    Model: ms-marco-MiniLM-L-6-v2 (~80 MB)
-    - Trained on MS MARCO passage ranking dataset
-    - Fast enough to re-rank 20-30 candidates in milliseconds
-    - For multilingual use (Portuguese), cross-lingual transfer works
-      reasonably well; for production, consider swapping to a multilingual
-      reranker like BAAI/bge-reranker-v2-m3.
+    Model: BAAI/bge-reranker-v2-m3 (see MODEL_NAME below)
+    - Multilingual cross-encoder, scores are sigmoid probabilities (0 to 1)
+    - Scores are good for ORDERING candidates, but not calibrated as absolute
+      relevance: telegraphic text (résumés, lists) can score near zero even
+      when it contains the answer. Use relative cuts, not fixed thresholds.
 
     Usage:
         reranker = Reranker()
@@ -84,6 +83,7 @@ class Reranker:
                 SearchResult(
                     chunk=candidate.chunk,
                     score=float(score),  # Cross-encoder score replaces bi-encoder score
+                    chunk_id=candidate.chunk_id,  # keep the ID for tracing/debug
                 )
             )
 
