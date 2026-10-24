@@ -138,7 +138,10 @@ studying-rag/
 ├── main.py                 # Menu interativo principal
 ├── scripts/
 │   ├── index.py            # Indexa um PDF no vector store
-│   └── ask.py              # Faz uma pergunta via linha de comando
+│   ├── ask.py              # Faz uma pergunta via linha de comando
+│   ├── inspect_doc.py      # Diagnóstico: chunks, tokens e scores de um documento
+│   └── check_reranker.py   # Diagnóstico: sanity check do reranker (model card)
+├── tests/                  # Testes unitários (pytest)
 ├── data/
 │   ├── pdfs/               # PDFs dos documentos (gitignored)
 │   └── chroma_db/          # Vector store persistente (gitignored)
@@ -151,6 +154,7 @@ studying-rag/
 │   ├── llm/                # Geração de respostas + query rewriting (Ollama + Mistral)
 │   └── indexing/           # Pipeline compartilhado de indexação
 ├── pyproject.toml          # Dependências e configuração
+├── requirements.lock       # Versões exatas testadas
 └── README.md
 ```
 
@@ -171,10 +175,64 @@ studying-rag/
 ## Desenvolvimento
 
 ```bash
-# Lint e formatação
-ruff check src/ scripts/ main.py
-ruff format src/ scripts/ main.py
+# Instalar com as versões exatas testadas
+pip install -r requirements.lock && pip install -e ".[dev]"
 
-# Testar um módulo individual
-python -c "from src.extraction import PDFExtractor; ..."
+# Testes
+pytest
+
+# Lint e formatação
+ruff check src/ scripts/ tests/ main.py
+ruff format src/ scripts/ tests/ main.py
+
+# Diagnóstico de retrieval: ver chunks, tokens e scores de um documento
+python scripts/inspect_doc.py "sua pergunta" documento.pdf [--full]
+
+# Conferir se o reranker reproduz o resultado do model card
+python scripts/check_reranker.py
 ```
+
+---
+
+## Limitações conhecidas e próximos passos
+
+Levantadas com os scripts de diagnóstico. As correções simples já foram aplicadas;
+as demais exigem reindexar ou mudam o comportamento do pipeline, então deveriam
+ser validadas com uma avaliação antes (ver último item).
+
+### Corrigido
+
+| Problema | Impacto | Correção |
+|---|---|---|
+| Palavras grudadas na emenda do overlap (`PROFISSIONALSoftware`) e overlap começando no meio da palavra | Tokens inexistentes prejudicavam embeddings e TF-IDF | Separador entre overlap e próximo pedaço; overlap começa em limite de palavra (`tests/test_chunker.py`) |
+| Piso absoluto do reranker (`0.001`) descartava todos os chunks | Respostas "não encontrei" com a informação no documento | Mínimo de 3 chunks sempre enviados à LLM (`MIN_RESULTS`) |
+| Filtro score-gap nunca executava (`min_keep == top_k`) | Ruído chegava à LLM | Corte no primeiro "joelho" da curva, respeitando o mínimo (`tests/test_score_filter.py`) |
+| `scikit-learn` usado mas não declarado; versões sem lock | Instalação não reprodutível | Dependência declarada e `requirements.lock` |
+| PDF só com imagens era indexado vazio, sem aviso | Documento "sumia" da busca | Indexação falha com erro explicando o motivo |
+
+### Em aberto
+
+- **Embeddings truncados em 128 tokens.** O `paraphrase-multilingual-MiniLM-L12-v2`
+  lê no máximo 128 tokens, mas os chunks de 1000 caracteres têm 230–300 tokens: a
+  busca densa ignora até ~55% de cada chunk. Opções: chunks menores, ou um modelo
+  com janela maior (ex.: `intfloat/multilingual-e5-small`, 384 dimensões e 512 tokens,
+  que exige os prefixos `query:` / `passage:`). Exige reindexar.
+- **Citações de página podem se deslocar em documentos longos.** O chunker localiza
+  cada chunk com `full_text.find(chunk_text)`, mas o texto do chunk não é idêntico ao
+  original (os separadores viram espaço), então cai numa estimativa que acumula erro
+  a cada chunk. Solução: dividir página por página, herdando o número da página.
+- **Estrutura perdida no chunking.** Quebras de linha e títulos de seção viram texto
+  corrido.
+- **Perda de contexto em documentos semiestruturados.** Num currículo, o chunk da
+  experiência não diz de quem é nem que é uma lista de empregos, e o reranker zera
+  perguntas como "em qual empresa ela trabalhou por último?" (0.0000), mas dá 0.20
+  para "qual a experiência profissional mais recente?". Solução: prefixar cada chunk
+  com título do documento e seção (*contextual retrieval*).
+- **Query rewriting gera termos ruins** com o Mistral 7B (`emprego_de_carolina`) e é
+  cortado pelo limite de 60 tokens. Avaliar se ajuda ou atrapalha.
+- **RRF com rank padrão 20:** um chunk ausente de uma das listas fica melhor
+  posicionado que os das posições 21–60 dela. No RRF clássico, ele não soma nada.
+- **Cabeçalhos e rodapés repetidos** em todas as páginas poluem os chunks.
+- **PDFs escaneados** precisam de OCR (Tesseract ou serviços como AWS Textract).
+- **Falta uma avaliação.** Um conjunto de perguntas com o chunk esperado e métricas
+  como recall@k e MRR para medir cada mudança acima antes de adotá-la.
