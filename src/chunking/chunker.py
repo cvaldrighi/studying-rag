@@ -6,6 +6,7 @@ boundaries (paragraphs → sentences → words) before resorting to character-le
 splits. This preserves semantic coherence within each chunk.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -187,9 +188,11 @@ class RecursiveTextSplitter:
             if accumulator and len(accumulator) + len(piece) > self.chunk_size:
                 merged.append(accumulator)
 
-                # Start new accumulator with overlap from the previous chunk
-                overlap_start = max(0, len(accumulator) - self.chunk_overlap)
-                accumulator = accumulator[overlap_start:] + piece
+                # Start new accumulator with overlap from the previous chunk.
+                # The separator is required: without it the last word of the
+                # overlap and the first word of the piece get glued together.
+                overlap = self._overlap_tail(accumulator)
+                accumulator = f"{overlap} {piece}" if overlap else piece
             else:
                 # Still within size — accumulate
                 if accumulator:
@@ -202,6 +205,21 @@ class RecursiveTextSplitter:
             merged.append(accumulator)
 
         return merged
+
+    def _overlap_tail(self, text: str) -> str:
+        """
+        Return the last ~chunk_overlap characters of text, starting at a word
+        boundary so the next chunk never begins with half a word.
+        """
+        if self.chunk_overlap == 0:
+            return ""
+        if len(text) <= self.chunk_overlap:
+            return text.strip()
+
+        tail = text[-self.chunk_overlap :]
+        # Drop the (possibly cut) first word: start after the first whitespace
+        boundary = re.search(r"\s", tail)
+        return tail[boundary.end() :].strip() if boundary else ""
 
     # ------------------------------------------------------------------
     # Internal: Page mapping
